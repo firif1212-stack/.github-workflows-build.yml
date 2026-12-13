@@ -1,0 +1,389 @@
+name: Build APK
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Write project files
+        run: |
+          cat > settings.gradle.kts <<'VOIDEOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = "Voidless"
+          include(":app")
+          VOIDEOF
+          cat > build.gradle.kts <<'VOIDEOF'
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "2.0.20" apply false
+              id("org.jetbrains.kotlin.plugin.compose") version "2.0.20" apply false
+          }
+          VOIDEOF
+          cat > gradle.properties <<'VOIDEOF'
+          org.gradle.jvmargs=-Xmx3g
+          android.useAndroidX=true
+          kotlin.code.style=official
+          VOIDEOF
+          mkdir -p app
+          cat > app/build.gradle.kts <<'VOIDEOF'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+              id("org.jetbrains.kotlin.plugin.compose")
+          }
+          android {
+              namespace = "com.example.voidless"
+              compileSdk = 35
+              defaultConfig {
+                  applicationId = "com.example.voidless"
+                  minSdk = 26
+                  targetSdk = 35
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = "17" }
+              buildFeatures { compose = true }
+          }
+          dependencies {
+              implementation(platform("androidx.compose:compose-bom:2024.09.03"))
+              implementation("androidx.compose.ui:ui")
+              implementation("androidx.compose.foundation:foundation")
+              implementation("androidx.compose.material3:material3")
+              implementation("androidx.activity:activity-compose:1.9.2")
+              implementation("androidx.core:core-ktx:1.13.1")
+          }
+          VOIDEOF
+          mkdir -p app/src/main
+          cat > app/src/main/AndroidManifest.xml <<'VOIDEOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <!-- Интернета тут нет. Совсем. Телеметрия невозможна физически. -->
+              <uses-permission android:name="android.permission.VIBRATE" />
+              <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
+
+              <queries>
+                  <intent>
+                      <action android:name="android.intent.action.MAIN" />
+                      <category android:name="android.intent.category.LAUNCHER" />
+                  </intent>
+              </queries>
+
+              <application
+                  android:label="Voidless"
+                  android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
+                  android:icon="@android:drawable/sym_def_app_icon">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:launchMode="singleTask"
+                      android:stateNotNeeded="true"
+                      android:windowSoftInputMode="adjustResize">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.HOME" />
+                          <category android:name="android.intent.category.DEFAULT" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          VOIDEOF
+          mkdir -p app/src/main/java/com/example/voidless
+          cat > app/src/main/java/com/example/voidless/MainActivity.kt <<'VOIDEOF'
+          package com.example.voidless
+
+          import android.content.Intent
+          import android.net.Uri
+          import android.os.Bundle
+          import androidx.activity.ComponentActivity
+          import androidx.activity.compose.setContent
+          import androidx.activity.enableEdgeToEdge
+          import androidx.compose.animation.core.*
+          import androidx.compose.foundation.*
+          import androidx.compose.foundation.gestures.detectTapGestures
+          import androidx.compose.foundation.interaction.MutableInteractionSource
+          import androidx.compose.foundation.interaction.collectIsPressedAsState
+          import androidx.compose.foundation.layout.*
+          import androidx.compose.foundation.lazy.grid.*
+          import androidx.compose.foundation.shape.RoundedCornerShape
+          import androidx.compose.foundation.text.BasicTextField
+          import androidx.compose.foundation.text.KeyboardActions
+          import androidx.compose.foundation.text.KeyboardOptions
+          import androidx.compose.runtime.*
+          import androidx.compose.ui.Alignment
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.draw.alpha
+          import androidx.compose.ui.draw.blur
+          import androidx.compose.ui.draw.clip
+          import androidx.compose.ui.geometry.Offset
+          import androidx.compose.ui.graphics.*
+          import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+          import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+          import androidx.compose.ui.input.pointer.pointerInput
+          import androidx.compose.ui.platform.LocalContext
+          import androidx.compose.ui.platform.LocalHapticFeedback
+          import androidx.compose.ui.text.TextStyle
+          import androidx.compose.ui.text.font.FontWeight
+          import androidx.compose.ui.text.input.ImeAction
+          import androidx.compose.ui.unit.dp
+          import androidx.compose.ui.unit.sp
+          import androidx.core.graphics.drawable.toBitmap
+          import kotlinx.coroutines.Dispatchers
+          import kotlinx.coroutines.delay
+          import kotlinx.coroutines.withContext
+          import kotlin.math.cos
+          import kotlin.math.min
+          import kotlin.math.sin
+
+          class MainActivity : ComponentActivity() {
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  enableEdgeToEdge()
+                  setContent { Launcher() }
+              }
+          }
+
+          data class AppItem(val label: String, val pkg: String, val icon: ImageBitmap)
+
+          enum class Egg { NONE, MATRIX, ROLL, VOID }
+
+          /** Пасхалки: что вбили в поиск -> эффект + текст. */
+          fun eggFor(q: String): Pair<Egg, String>? = when (q.trim().lowercase()) {
+              "42" -> Egg.NONE to "Ответ на главный вопрос жизни, вселенной и всего такого."
+              "void", "войд" -> Egg.VOID to "Пылесос не найден. Только пустота 🕳️"
+              "matrix", "матрица", "neo" -> Egg.MATRIX to "Проснись, Нео. Лаунчер без рекламы — это не сон."
+              "do a barrel roll", "barrel roll" -> Egg.ROLL to "Не за что!"
+              "sudo" -> Egg.NONE to "user is not in the sudoers file. This incident will be reported."
+              "claude", "клод" -> Egg.NONE to "Привет от автора 👋 permission'ов у меня ноль, зато совесть чиста."
+              "adid", "ads", "реклама" -> Egg.NONE to "AdServices Topics API: не найден. И не будет."
+              "rm -rf /" -> Egg.VOID to "Попытка засчитана. Но тут и так нечего удалять 😌"
+              else -> null
+          }
+
+          fun Modifier.glass(shape: Shape = RoundedCornerShape(28.dp)): Modifier = this
+              .clip(shape)
+              .background(Brush.verticalGradient(listOf(Color.White.copy(.24f), Color.White.copy(.07f))))
+              .border(
+                  1.dp,
+                  Brush.linearGradient(listOf(Color.White.copy(.75f), Color.White.copy(.04f), Color.White.copy(.35f))),
+                  shape
+              )
+
+          @OptIn(ExperimentalFoundationApi::class)
+          @Composable
+          fun Launcher() {
+              val ctx = LocalContext.current
+              val haptic = LocalHapticFeedback.current
+              var apps by remember { mutableStateOf<List<AppItem>>(emptyList()) }
+              var query by remember { mutableStateOf("") }
+              var banner by remember { mutableStateOf<String?>(null) }
+              var egg by remember { mutableStateOf(Egg.NONE) }
+              val roll = remember { Animatable(0f) }
+              val voidP = remember { Animatable(0f) }
+
+              LaunchedEffect(Unit) {
+                  apps = withContext(Dispatchers.Default) {
+                      val pm = ctx.packageManager
+                      val i = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                      pm.queryIntentActivities(i, 0)
+                          .filter { it.activityInfo.packageName != ctx.packageName }
+                          .map { AppItem(it.loadLabel(pm).toString(), it.activityInfo.packageName,
+                              it.loadIcon(pm).toBitmap(144, 144).asImageBitmap()) }
+                          .sortedBy { it.label.lowercase() }
+                  }
+              }
+
+              // Пасхалки
+              LaunchedEffect(query) {
+                  val hit = eggFor(query) ?: return@LaunchedEffect
+                  haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                  banner = hit.second
+                  egg = hit.first
+                  when (hit.first) {
+                      Egg.ROLL -> { roll.animateTo(360f, tween(1400, easing = FastOutSlowInEasing)); roll.snapTo(0f) }
+                      Egg.VOID -> {
+                          voidP.animateTo(1f, tween(1100, easing = FastOutSlowInEasing)); delay(400)
+                          voidP.animateTo(0f, spring(dampingRatio = .45f, stiffness = 80f))
+                      }
+                      Egg.MATRIX -> delay(4000)
+                      else -> delay(2500)
+                  }
+                  egg = Egg.NONE; banner = null
+              }
+
+              val shown = remember(apps, query) {
+                  val q = query.trim().lowercase()
+                  if (q.isEmpty()) apps else apps.filter { fuzzy(it.label.lowercase(), q) }
+              }
+
+              fun open(a: AppItem) {
+                  ctx.packageManager.getLaunchIntentForPackage(a.pkg)?.let { ctx.startActivity(it) }
+              }
+
+              Box(
+                  Modifier.fillMaxSize().background(Color(0xFF07070C))
+                      .graphicsLayer { rotationZ = roll.value }
+              ) {
+                  LiquidBackground()
+
+                  Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding()) {
+                      LazyVerticalGrid(
+                          columns = GridCells.Fixed(4),
+                          modifier = Modifier.weight(1f).padding(horizontal = 12.dp),
+                          contentPadding = PaddingValues(top = 24.dp, bottom = 12.dp),
+                          verticalArrangement = Arrangement.spacedBy(18.dp)
+                      ) {
+                          itemsIndexed(shown, key = { _, a -> a.pkg }) { idx, a ->
+                              AppIcon(a, idx, voidP.value,
+                                  onClick = { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); open(a) },
+                                  onLong = {
+                                      haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                      ctx.startActivity(Intent(Intent.ACTION_DELETE, Uri.parse("package:${a.pkg}")))
+                                  })
+                          }
+                      }
+
+                      // Стеклянная поисковая панель
+                      Box(
+                          Modifier.padding(16.dp).fillMaxWidth().height(56.dp).glass(RoundedCornerShape(28.dp))
+                              .padding(horizontal = 20.dp),
+                          contentAlignment = Alignment.CenterStart
+                      ) {
+                          if (query.isEmpty()) Text("Поиск…", Color.White.copy(.5f), 17.sp)
+                          BasicTextField(
+                              value = query, onValueChange = { query = it }, singleLine = true,
+                              textStyle = TextStyle(color = Color.White, fontSize = 17.sp),
+                              cursorBrush = SolidColor(Color.White),
+                              keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                              keyboardActions = KeyboardActions(onSearch = { shown.firstOrNull()?.let(::open) }),
+                              modifier = Modifier.fillMaxWidth()
+                          )
+                      }
+                  }
+
+                  if (egg == Egg.MATRIX) MatrixRain()
+
+                  // Баннер пасхалки
+                  AnimatedBanner(banner)
+              }
+          }
+
+          @Composable
+          fun Text(t: String, c: Color, size: androidx.compose.ui.unit.TextUnit, weight: FontWeight? = null,
+                   modifier: Modifier = Modifier) =
+              androidx.compose.material3.Text(t, color = c, fontSize = size, fontWeight = weight, modifier = modifier)
+
+          @Composable
+          fun AnimatedBanner(text: String?) {
+              androidx.compose.animation.AnimatedVisibility(
+                  visible = text != null,
+                  enter = androidx.compose.animation.fadeIn() + androidx.compose.animation.slideInVertically { -it },
+                  exit = androidx.compose.animation.fadeOut() + androidx.compose.animation.slideOutVertically { -it }
+              ) {
+                  Box(Modifier.fillMaxWidth().statusBarsPadding().padding(24.dp), contentAlignment = Alignment.TopCenter) {
+                      Box(Modifier.glass(RoundedCornerShape(22.dp)).padding(horizontal = 20.dp, vertical = 14.dp)) {
+                          Text(text ?: "", Color.White, 15.sp)
+                      }
+                  }
+              }
+          }
+
+          @OptIn(ExperimentalFoundationApi::class)
+          @Composable
+          fun AppIcon(a: AppItem, index: Int, voidProgress: Float, onClick: () -> Unit, onLong: () -> Unit) {
+              var visible by remember { mutableStateOf(false) }
+              LaunchedEffect(Unit) { delay(min(index, 24) * 22L); visible = true }
+              val appear by animateFloatAsState(if (visible) 1f else 0f, spring(.6f, 300f), label = "appear")
+              val src = remember { MutableInteractionSource() }
+              val pressed by src.collectIsPressedAsState()
+              val press by animateFloatAsState(if (pressed) .84f else 1f, spring(.4f, 500f), label = "press")
+
+              Column(
+                  Modifier
+                      .graphicsLayer {
+                          val s = appear * press * (1f - .92f * voidProgress)
+                          scaleX = s; scaleY = s
+                          alpha = appear * (1f - voidProgress)
+                          rotationZ = 540f * voidProgress
+                          translationY = (1f - appear) * 60f
+                      }
+                      .combinedClickable(interactionSource = src, indication = null, onClick = onClick, onLongClick = onLong),
+                  horizontalAlignment = Alignment.CenterHorizontally
+              ) {
+                  Box(Modifier.size(62.dp).glass(RoundedCornerShape(18.dp)).padding(7.dp)) {
+                      androidx.compose.foundation.Image(a.icon, a.label, Modifier.fillMaxSize())
+                  }
+                  Spacer(Modifier.height(6.dp))
+                  androidx.compose.material3.Text(
+                      a.label, color = Color.White.copy(.9f), fontSize = 11.sp, maxLines = 1,
+                      overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                  )
+              }
+          }
+
+          /** Живой фон: размытые цветные "капли", на них стекло выглядит как стекло. Blur работает на Android 12+. */
+          @Composable
+          fun LiquidBackground() {
+              val t by rememberInfiniteTransition(label = "bg").animateFloat(
+                  0f, (2 * Math.PI).toFloat(),
+                  infiniteRepeatable(tween(26000, easing = LinearEasing)), label = "t"
+              )
+              Canvas(Modifier.fillMaxSize().blur(90.dp)) {
+                  val w = size.width; val h = size.height
+                  fun blob(c: Color, px: Float, py: Float, r: Float, ph: Float) = drawCircle(
+                      Brush.radialGradient(listOf(c, Color.Transparent), Offset(w * px + cos(t + ph) * w * .18f,
+                          h * py + sin(t * 1.3f + ph) * h * .1f), r),
+                      r, Offset(w * px + cos(t + ph) * w * .18f, h * py + sin(t * 1.3f + ph) * h * .1f)
+                  )
+                  blob(Color(0xFF6C4DFF), .25f, .25f, w * .6f, 0f)
+                  blob(Color(0xFF00C2FF), .8f, .5f, w * .55f, 2f)
+                  blob(Color(0xFFFF4D9D), .35f, .85f, w * .6f, 4f)
+              }
+          }
+
+          @Composable
+          fun MatrixRain() {
+              val t by rememberInfiniteTransition(label = "m").animateFloat(
+                  0f, 1f, infiniteRepeatable(tween(2500, easing = LinearEasing)), label = "mt"
+              )
+              val paint = remember { android.graphics.Paint().apply { color = 0xFF00FF66.toInt(); textSize = 38f } }
+              val chars = "01アイウエオカキクケコサシスセソ"
+              Canvas(Modifier.fillMaxSize().alpha(.85f)) {
+                  val cols = (size.width / 34f).toInt()
+                  drawRect(Color.Black.copy(.55f))
+                  drawIntoCanvas { c ->
+                      for (col in 0 until cols) {
+                          val speed = 1f + (col * 7 % 5) * .35f
+                          val head = ((t * speed + col * .137f) % 1f) * (size.height + 600f) - 300f
+                          for (k in 0 until 14) {
+                              paint.alpha = (255 * (1f - k / 14f)).toInt()
+                              val ch = chars[(col * 31 + k * 17 + (t * 12).toInt()) % chars.length]
+                              c.nativeCanvas.drawText(ch.toString(), col * 34f, head - k * 40f, paint)
+                          }
+                      }
+                  }
+              }
+          }
+
+          /** Нечёткий поиск: подстрока или символы по порядку (тлгрм -> Telegram). */
+          fun fuzzy(label: String, q: String): Boolean {
+              if (label.contains(q)) return true
+              var i = 0
+              for (ch in label) if (i < q.length && ch == q[i]) i++
+              return i == q.length
+          }
+          VOIDEOF
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: "8.9" }
+      - run: gradle assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Voidless-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
