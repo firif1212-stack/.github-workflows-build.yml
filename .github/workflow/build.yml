@@ -47,6 +47,13 @@ jobs:
                   targetCompatibility = JavaVersion.VERSION_17
               }
               kotlinOptions { jvmTarget = "17" }
+              buildTypes {
+                  release {
+                      isMinifyEnabled = true
+                      proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+                      signingConfig = signingConfigs.getByName("debug")
+                  }
+              }
               buildFeatures { compose = true }
           }
           dependencies {
@@ -97,62 +104,103 @@ jobs:
           cat > app/src/main/java/com/example/voidless/MainActivity.kt <<'VOIDEOF'
           package com.example.voidless
 
+          import android.app.ActivityOptions
+          import android.content.Context
           import android.content.Intent
           import android.net.Uri
           import android.os.Bundle
           import androidx.activity.ComponentActivity
+          import androidx.activity.compose.BackHandler
           import androidx.activity.compose.setContent
           import androidx.activity.enableEdgeToEdge
+          import androidx.compose.animation.*
           import androidx.compose.animation.core.*
           import androidx.compose.foundation.*
-          import androidx.compose.foundation.gestures.detectTapGestures
-          import androidx.compose.foundation.interaction.MutableInteractionSource
-          import androidx.compose.foundation.interaction.collectIsPressedAsState
           import androidx.compose.foundation.layout.*
           import androidx.compose.foundation.lazy.grid.*
+          import androidx.compose.foundation.interaction.MutableInteractionSource
+          import androidx.compose.foundation.interaction.collectIsPressedAsState
+          import androidx.compose.foundation.shape.CircleShape
           import androidx.compose.foundation.shape.RoundedCornerShape
           import androidx.compose.foundation.text.BasicTextField
           import androidx.compose.foundation.text.KeyboardActions
           import androidx.compose.foundation.text.KeyboardOptions
+          import androidx.compose.material3.Slider
+          import androidx.compose.material3.SliderDefaults
+          import androidx.compose.material3.Switch
           import androidx.compose.runtime.*
           import androidx.compose.ui.Alignment
           import androidx.compose.ui.Modifier
           import androidx.compose.ui.draw.alpha
-          import androidx.compose.ui.draw.blur
           import androidx.compose.ui.draw.clip
           import androidx.compose.ui.geometry.Offset
+          import androidx.compose.ui.geometry.Rect
           import androidx.compose.ui.graphics.*
           import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
           import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-          import androidx.compose.ui.input.pointer.pointerInput
+          import androidx.compose.ui.layout.LayoutCoordinates
+          import androidx.compose.ui.layout.boundsInWindow
+          import androidx.compose.ui.layout.onGloballyPositioned
           import androidx.compose.ui.platform.LocalContext
           import androidx.compose.ui.platform.LocalHapticFeedback
+          import androidx.compose.ui.platform.LocalView
           import androidx.compose.ui.text.TextStyle
           import androidx.compose.ui.text.font.FontWeight
           import androidx.compose.ui.text.input.ImeAction
+          import androidx.compose.ui.unit.TextUnit
           import androidx.compose.ui.unit.dp
           import androidx.compose.ui.unit.sp
           import androidx.core.graphics.drawable.toBitmap
           import kotlinx.coroutines.Dispatchers
           import kotlinx.coroutines.delay
+          import kotlinx.coroutines.launch
           import kotlinx.coroutines.withContext
+          import java.util.concurrent.ConcurrentHashMap
           import kotlin.math.cos
           import kotlin.math.min
           import kotlin.math.sin
 
           class MainActivity : ComponentActivity() {
+              private val tick = mutableIntStateOf(0)
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
                   enableEdgeToEdge()
-                  setContent { Launcher() }
+                  setContent { Launcher(tick) }
               }
+              override fun onResume() { super.onResume(); tick.intValue++ }
           }
 
           data class AppItem(val label: String, val pkg: String, val icon: ImageBitmap)
 
+          // ---------- Настройки ----------
+          data class Cfg(
+              val theme: Int = 0, val glass: Float = .55f, val cols: Int = 4,
+              val labels: Boolean = true, val animBg: Boolean = true, val icon: Float = 62f
+          )
+
+          val THEMES = listOf(
+              "Неон" to listOf(Color(0xFF6C4DFF), Color(0xFF00C2FF), Color(0xFFFF4D9D)),
+              "Океан" to listOf(Color(0xFF0066FF), Color(0xFF00E0C6), Color(0xFF3A1C71)),
+              "Закат" to listOf(Color(0xFFFF512F), Color(0xFFDD2476), Color(0xFFFFB347)),
+              "Лес" to listOf(Color(0xFF11998E), Color(0xFF38EF7D), Color(0xFF0B3D2E)),
+              "Моно" to listOf(Color(0xFF777777), Color(0xFFBBBBBB), Color(0xFF333333))
+          )
+
+          fun loadCfg(ctx: Context): Cfg {
+              val s = ctx.getSharedPreferences("voidless", 0)
+              return Cfg(s.getInt("theme", 0), s.getFloat("glass", .55f), s.getInt("cols", 4),
+                  s.getBoolean("labels", true), s.getBoolean("animBg", true), s.getFloat("icon", 62f))
+          }
+
+          fun saveCfg(ctx: Context, c: Cfg) {
+              ctx.getSharedPreferences("voidless", 0).edit()
+                  .putInt("theme", c.theme).putFloat("glass", c.glass).putInt("cols", c.cols)
+                  .putBoolean("labels", c.labels).putBoolean("animBg", c.animBg).putFloat("icon", c.icon).apply()
+          }
+
+          // ---------- Пасхалки ----------
           enum class Egg { NONE, MATRIX, ROLL, VOID }
 
-          /** Пасхалки: что вбили в поиск -> эффект + текст. */
           fun eggFor(q: String): Pair<Egg, String>? = when (q.trim().lowercase()) {
               "42" -> Egg.NONE to "Ответ на главный вопрос жизни, вселенной и всего такого."
               "void", "войд" -> Egg.VOID to "Пылесос не найден. Только пустота 🕳️"
@@ -165,40 +213,60 @@ jobs:
               else -> null
           }
 
-          fun Modifier.glass(shape: Shape = RoundedCornerShape(28.dp)): Modifier = this
+          // ---------- Стекло ----------
+          fun Modifier.glass(shape: Shape = RoundedCornerShape(28.dp), g: Float = .55f): Modifier = this
               .clip(shape)
-              .background(Brush.verticalGradient(listOf(Color.White.copy(.24f), Color.White.copy(.07f))))
+              .background(Brush.verticalGradient(listOf(Color.White.copy(.10f + .30f * g), Color.White.copy(.03f + .10f * g))))
               .border(
                   1.dp,
-                  Brush.linearGradient(listOf(Color.White.copy(.75f), Color.White.copy(.04f), Color.White.copy(.35f))),
+                  Brush.linearGradient(listOf(Color.White.copy(.35f + .45f * g), Color.White.copy(.04f), Color.White.copy(.2f + .2f * g))),
                   shape
               )
 
-          @OptIn(ExperimentalFoundationApi::class)
           @Composable
-          fun Launcher() {
+          fun Text(t: String, c: Color, size: TextUnit, weight: FontWeight? = null, modifier: Modifier = Modifier) =
+              androidx.compose.material3.Text(t, color = c, fontSize = size, fontWeight = weight, modifier = modifier)
+
+          // ---------- Загрузка приложений (иконки кэшируются) ----------
+          private val iconCache = ConcurrentHashMap<String, ImageBitmap>()
+
+          fun loadApps(ctx: Context): List<AppItem> {
+              val pm = ctx.packageManager
+              val i = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+              return pm.queryIntentActivities(i, 0)
+                  .filter { it.activityInfo.packageName != ctx.packageName }
+                  .map {
+                      val pkg = it.activityInfo.packageName
+                      AppItem(it.loadLabel(pm).toString(), pkg,
+                          iconCache.getOrPut(pkg) { it.loadIcon(pm).toBitmap(128, 128).asImageBitmap() })
+                  }
+                  .sortedBy { it.label.lowercase() }
+          }
+
+          @Composable
+          fun Launcher(tick: State<Int>) {
               val ctx = LocalContext.current
+              val view = LocalView.current
               val haptic = LocalHapticFeedback.current
+              val scope = rememberCoroutineScope()
               var apps by remember { mutableStateOf<List<AppItem>>(emptyList()) }
               var query by remember { mutableStateOf("") }
               var banner by remember { mutableStateOf<String?>(null) }
               var egg by remember { mutableStateOf(Egg.NONE) }
+              var cfg by remember { mutableStateOf(loadCfg(ctx)) }
+              var settingsOpen by remember { mutableStateOf(false) }
               val roll = remember { Animatable(0f) }
               val voidP = remember { Animatable(0f) }
+              val zoom = remember { Animatable(0f) }
+              val seen = remember { HashSet<String>() }
 
-              LaunchedEffect(Unit) {
-                  apps = withContext(Dispatchers.Default) {
-                      val pm = ctx.packageManager
-                      val i = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-                      pm.queryIntentActivities(i, 0)
-                          .filter { it.activityInfo.packageName != ctx.packageName }
-                          .map { AppItem(it.loadLabel(pm).toString(), it.activityInfo.packageName,
-                              it.loadIcon(pm).toBitmap(144, 144).asImageBitmap()) }
-                          .sortedBy { it.label.lowercase() }
-                  }
+              // при каждом возврате на экран: обновить список и "разжать" зум
+              LaunchedEffect(tick.value) {
+                  apps = withContext(Dispatchers.Default) { loadApps(ctx) }
+                  zoom.animateTo(0f, tween(250))
               }
+              LaunchedEffect(cfg) { delay(400); saveCfg(ctx, cfg) }
 
-              // Пасхалки
               LaunchedEffect(query) {
                   val hit = eggFor(query) ?: return@LaunchedEffect
                   haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -216,77 +284,149 @@ jobs:
                   egg = Egg.NONE; banner = null
               }
 
+              BackHandler(enabled = settingsOpen || query.isNotEmpty()) {
+                  if (settingsOpen) settingsOpen = false else query = ""
+              }
+
               val shown = remember(apps, query) {
                   val q = query.trim().lowercase()
                   if (q.isEmpty()) apps else apps.filter { fuzzy(it.label.lowercase(), q) }
               }
 
-              fun open(a: AppItem) {
-                  ctx.packageManager.getLaunchIntentForPackage(a.pkg)?.let { ctx.startActivity(it) }
+              // Запуск с анимацией: приложение "вырастает" из иконки, лаунчер уходит в зум
+              fun open(a: AppItem, r: Rect? = null) {
+                  val intent = ctx.packageManager.getLaunchIntentForPackage(a.pkg) ?: return
+                  val opts = if (r != null && r.width > 0f)
+                      ActivityOptions.makeScaleUpAnimation(view, r.left.toInt(), r.top.toInt(), r.width.toInt(), r.height.toInt()).toBundle()
+                  else null
+                  ctx.startActivity(intent, opts)
+                  scope.launch { zoom.animateTo(1f, tween(280, easing = FastOutSlowInEasing)) }
               }
 
-              Box(
-                  Modifier.fillMaxSize().background(Color(0xFF07070C))
-                      .graphicsLayer { rotationZ = roll.value }
-              ) {
-                  LiquidBackground()
+              Box(Modifier.fillMaxSize().background(Color(0xFF07070C))) {
+                  Box(
+                      Modifier.fillMaxSize().graphicsLayer {
+                          rotationZ = roll.value
+                          val z = zoom.value
+                          scaleX = 1f + .1f * z; scaleY = 1f + .1f * z
+                          alpha = 1f - .5f * z
+                      }
+                  ) {
+                      LiquidBackground(THEMES[cfg.theme.coerceIn(0, THEMES.lastIndex)].second, cfg.animBg)
 
-                  Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding()) {
-                      LazyVerticalGrid(
-                          columns = GridCells.Fixed(4),
-                          modifier = Modifier.weight(1f).padding(horizontal = 12.dp),
-                          contentPadding = PaddingValues(top = 24.dp, bottom = 12.dp),
-                          verticalArrangement = Arrangement.spacedBy(18.dp)
-                      ) {
-                          itemsIndexed(shown, key = { _, a -> a.pkg }) { idx, a ->
-                              AppIcon(a, idx, voidP.value,
-                                  onClick = { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); open(a) },
-                                  onLong = {
-                                      haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                      ctx.startActivity(Intent(Intent.ACTION_DELETE, Uri.parse("package:${a.pkg}")))
-                                  })
+                      Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding()) {
+                          LazyVerticalGrid(
+                              columns = GridCells.Fixed(cfg.cols),
+                              modifier = Modifier.weight(1f).padding(horizontal = 12.dp),
+                              contentPadding = PaddingValues(top = 24.dp, bottom = 12.dp),
+                              verticalArrangement = Arrangement.spacedBy(18.dp)
+                          ) {
+                              itemsIndexed(shown, key = { _, a -> a.pkg }) { idx, a ->
+                                  AppIcon(a, idx, cfg, voidP, seen,
+                                      onClick = { r -> haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); open(a, r) },
+                                      onLong = {
+                                          haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                          ctx.startActivity(Intent(Intent.ACTION_DELETE, Uri.parse("package:${a.pkg}")))
+                                      })
+                              }
+                          }
+
+                          Row(
+                              Modifier.padding(16.dp).fillMaxWidth().height(56.dp)
+                                  .glass(RoundedCornerShape(28.dp), cfg.glass).padding(start = 20.dp, end = 8.dp),
+                              verticalAlignment = Alignment.CenterVertically
+                          ) {
+                              Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                                  if (query.isEmpty()) Text("Поиск…", Color.White.copy(.5f), 17.sp)
+                                  BasicTextField(
+                                      value = query, onValueChange = { query = it }, singleLine = true,
+                                      textStyle = TextStyle(color = Color.White, fontSize = 17.sp),
+                                      cursorBrush = SolidColor(Color.White),
+                                      keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                      keyboardActions = KeyboardActions(onSearch = { shown.firstOrNull()?.let { open(it) } }),
+                                      modifier = Modifier.fillMaxWidth()
+                                  )
+                              }
+                              Box(
+                                  Modifier.size(40.dp).clip(CircleShape).clickable { settingsOpen = !settingsOpen },
+                                  contentAlignment = Alignment.Center
+                              ) { Text("⚙", Color.White.copy(.85f), 20.sp) }
                           }
                       }
 
-                      // Стеклянная поисковая панель
-                      Box(
-                          Modifier.padding(16.dp).fillMaxWidth().height(56.dp).glass(RoundedCornerShape(28.dp))
-                              .padding(horizontal = 20.dp),
-                          contentAlignment = Alignment.CenterStart
-                      ) {
-                          if (query.isEmpty()) Text("Поиск…", Color.White.copy(.5f), 17.sp)
-                          BasicTextField(
-                              value = query, onValueChange = { query = it }, singleLine = true,
-                              textStyle = TextStyle(color = Color.White, fontSize = 17.sp),
-                              cursorBrush = SolidColor(Color.White),
-                              keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                              keyboardActions = KeyboardActions(onSearch = { shown.firstOrNull()?.let(::open) }),
-                              modifier = Modifier.fillMaxWidth()
-                          )
-                      }
+                      if (egg == Egg.MATRIX) MatrixRain()
                   }
 
-                  if (egg == Egg.MATRIX) MatrixRain()
+                  AnimatedVisibility(
+                      visible = settingsOpen,
+                      modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 88.dp),
+                      enter = fadeIn() + slideInVertically { it / 2 },
+                      exit = fadeOut() + slideOutVertically { it / 2 }
+                  ) { SettingsPanel(cfg) { cfg = it } }
 
-                  // Баннер пасхалки
                   AnimatedBanner(banner)
               }
           }
 
           @Composable
-          fun Text(t: String, c: Color, size: androidx.compose.ui.unit.TextUnit, weight: FontWeight? = null,
-                   modifier: Modifier = Modifier) =
-              androidx.compose.material3.Text(t, color = c, fontSize = size, fontWeight = weight, modifier = modifier)
+          fun SettingsPanel(cfg: Cfg, onChange: (Cfg) -> Unit) {
+              val sliderColors = SliderDefaults.colors(
+                  thumbColor = Color.White, activeTrackColor = Color.White, inactiveTrackColor = Color.White.copy(.25f)
+              )
+              Column(
+                  Modifier.padding(horizontal = 16.dp).fillMaxWidth()
+                      .glass(RoundedCornerShape(28.dp), 1f).background(Color.Black.copy(.35f)).padding(18.dp),
+                  verticalArrangement = Arrangement.spacedBy(8.dp)
+              ) {
+                  Text("Кастомизация", Color.White, 18.sp, FontWeight.SemiBold)
+                  Text("Тема", Color.White.copy(.6f), 12.sp)
+                  Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                      THEMES.forEachIndexed { i, th ->
+                          Box(
+                              Modifier.size(38.dp).clip(CircleShape)
+                                  .background(Brush.linearGradient(th.second))
+                                  .then(if (i == cfg.theme) Modifier.border(2.dp, Color.White, CircleShape) else Modifier)
+                                  .clickable { onChange(cfg.copy(theme = i)) }
+                          )
+                      }
+                  }
+                  Text("Яркость стекла", Color.White.copy(.6f), 12.sp)
+                  Slider(cfg.glass, { onChange(cfg.copy(glass = it)) }, colors = sliderColors)
+                  Text("Размер иконок", Color.White.copy(.6f), 12.sp)
+                  Slider(cfg.icon, { onChange(cfg.copy(icon = it)) }, valueRange = 44f..76f, colors = sliderColors)
+                  Text("Колонок", Color.White.copy(.6f), 12.sp)
+                  Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                      listOf(3, 4, 5, 6).forEach { n ->
+                          Box(
+                              Modifier.clip(RoundedCornerShape(14.dp))
+                                  .background(Color.White.copy(if (n == cfg.cols) .35f else .1f))
+                                  .clickable { onChange(cfg.copy(cols = n)) }
+                                  .padding(horizontal = 18.dp, vertical = 8.dp)
+                          ) { Text(n.toString(), Color.White, 14.sp) }
+                      }
+                  }
+                  ToggleRow("Подписи под иконками", cfg.labels) { onChange(cfg.copy(labels = it)) }
+                  ToggleRow("Анимированный фон", cfg.animBg) { onChange(cfg.copy(animBg = it)) }
+              }
+          }
+
+          @Composable
+          fun ToggleRow(label: String, value: Boolean, onChange: (Boolean) -> Unit) {
+              Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                  Text(label, Color.White, 14.sp)
+                  Switch(checked = value, onCheckedChange = onChange)
+              }
+          }
 
           @Composable
           fun AnimatedBanner(text: String?) {
-              androidx.compose.animation.AnimatedVisibility(
+              AnimatedVisibility(
                   visible = text != null,
-                  enter = androidx.compose.animation.fadeIn() + androidx.compose.animation.slideInVertically { -it },
-                  exit = androidx.compose.animation.fadeOut() + androidx.compose.animation.slideOutVertically { -it }
+                  enter = fadeIn() + slideInVertically { -it },
+                  exit = fadeOut() + slideOutVertically { -it }
               ) {
                   Box(Modifier.fillMaxWidth().statusBarsPadding().padding(24.dp), contentAlignment = Alignment.TopCenter) {
-                      Box(Modifier.glass(RoundedCornerShape(22.dp)).padding(horizontal = 20.dp, vertical = 14.dp)) {
+                      Box(Modifier.glass(RoundedCornerShape(22.dp), 1f).padding(horizontal = 20.dp, vertical = 14.dp)) {
                           Text(text ?: "", Color.White, 15.sp)
                       }
                   }
@@ -295,75 +435,99 @@ jobs:
 
           @OptIn(ExperimentalFoundationApi::class)
           @Composable
-          fun AppIcon(a: AppItem, index: Int, voidProgress: Float, onClick: () -> Unit, onLong: () -> Unit) {
-              var visible by remember { mutableStateOf(false) }
-              LaunchedEffect(Unit) { delay(min(index, 24) * 22L); visible = true }
-              val appear by animateFloatAsState(if (visible) 1f else 0f, spring(.6f, 300f), label = "appear")
+          fun AppIcon(
+              a: AppItem, index: Int, cfg: Cfg, voidP: Animatable<Float, AnimationVector1D>, seen: MutableSet<String>,
+              onClick: (Rect) -> Unit, onLong: () -> Unit
+          ) {
+              // каскад только при первом показе, иначе при скролле всё мигало и лагало
+              val appear = remember { Animatable(if (a.pkg !in seen && index < 20) 0f else 1f) }
+              LaunchedEffect(Unit) {
+                  if (appear.value < 1f) { delay(index * 22L); appear.animateTo(1f, spring(.6f, 300f)) }
+                  seen.add(a.pkg)
+              }
               val src = remember { MutableInteractionSource() }
               val pressed by src.collectIsPressedAsState()
-              val press by animateFloatAsState(if (pressed) .84f else 1f, spring(.4f, 500f), label = "press")
+              val press = animateFloatAsState(if (pressed) .84f else 1f, spring(.4f, 500f), label = "press")
+              val coords = remember { arrayOfNulls<LayoutCoordinates>(1) }
 
               Column(
                   Modifier
-                      .graphicsLayer {
-                          val s = appear * press * (1f - .92f * voidProgress)
+                      .graphicsLayer {   // всё читается в фазе слоя: без перекомпозиции каждый кадр
+                          val v = voidP.value
+                          val ap = appear.value
+                          val s = ap * press.value * (1f - .92f * v)
                           scaleX = s; scaleY = s
-                          alpha = appear * (1f - voidProgress)
-                          rotationZ = 540f * voidProgress
-                          translationY = (1f - appear) * 60f
+                          alpha = ap.coerceIn(0f, 1f) * (1f - v)
+                          rotationZ = 540f * v
+                          translationY = (1f - ap) * 60f
                       }
-                      .combinedClickable(interactionSource = src, indication = null, onClick = onClick, onLongClick = onLong),
+                      .combinedClickable(
+                          interactionSource = src, indication = null,
+                          onClick = {
+                              val c = coords[0]
+                              onClick(if (c != null && c.isAttached) c.boundsInWindow() else Rect.Zero)
+                          },
+                          onLongClick = onLong
+                      ),
                   horizontalAlignment = Alignment.CenterHorizontally
               ) {
-                  Box(Modifier.size(62.dp).glass(RoundedCornerShape(18.dp)).padding(7.dp)) {
-                      androidx.compose.foundation.Image(a.icon, a.label, Modifier.fillMaxSize())
+                  Box(
+                      Modifier.size(cfg.icon.dp)
+                          .onGloballyPositioned { coords[0] = it }
+                          .glass(RoundedCornerShape((cfg.icon * .29f).dp), cfg.glass)
+                          .padding((cfg.icon * .11f).dp)
+                  ) {
+                      Image(a.icon, a.label, Modifier.fillMaxSize())
                   }
-                  Spacer(Modifier.height(6.dp))
-                  androidx.compose.material3.Text(
-                      a.label, color = Color.White.copy(.9f), fontSize = 11.sp, maxLines = 1,
-                      overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
-                  )
+                  if (cfg.labels) {
+                      Spacer(Modifier.height(6.dp))
+                      androidx.compose.material3.Text(
+                          a.label, color = Color.White.copy(.9f), fontSize = 11.sp, maxLines = 1,
+                          overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                      )
+                  }
               }
           }
 
-          /** Живой фон: размытые цветные "капли", на них стекло выглядит как стекло. Blur работает на Android 12+. */
+          /** Фон без blur (blur на весь экран каждый кадр и был главным лагом): мягкие радиальные градиенты. */
           @Composable
-          fun LiquidBackground() {
-              val t by rememberInfiniteTransition(label = "bg").animateFloat(
-                  0f, (2 * Math.PI).toFloat(),
-                  infiniteRepeatable(tween(26000, easing = LinearEasing)), label = "t"
-              )
-              Canvas(Modifier.fillMaxSize().blur(90.dp)) {
+          fun LiquidBackground(colors: List<Color>, animated: Boolean) {
+              val t: State<Float> = if (animated)
+                  rememberInfiniteTransition(label = "bg").animateFloat(
+                      0f, 6.2831855f, infiniteRepeatable(tween(30000, easing = LinearEasing)), label = "t")
+              else remember { mutableFloatStateOf(0f) }
+
+              Canvas(Modifier.fillMaxSize()) {
+                  val tv = t.value
                   val w = size.width; val h = size.height
-                  fun blob(c: Color, px: Float, py: Float, r: Float, ph: Float) = drawCircle(
-                      Brush.radialGradient(listOf(c, Color.Transparent), Offset(w * px + cos(t + ph) * w * .18f,
-                          h * py + sin(t * 1.3f + ph) * h * .1f), r),
-                      r, Offset(w * px + cos(t + ph) * w * .18f, h * py + sin(t * 1.3f + ph) * h * .1f)
-                  )
-                  blob(Color(0xFF6C4DFF), .25f, .25f, w * .6f, 0f)
-                  blob(Color(0xFF00C2FF), .8f, .5f, w * .55f, 2f)
-                  blob(Color(0xFFFF4D9D), .35f, .85f, w * .6f, 4f)
+                  fun blob(c: Color, px: Float, py: Float, r: Float, ph: Float) {
+                      val ctr = Offset(w * px + cos(tv + ph) * w * .18f, h * py + sin(tv * 1.3f + ph) * h * .1f)
+                      drawCircle(Brush.radialGradient(listOf(c.copy(alpha = .85f), Color.Transparent), ctr, r), r, ctr)
+                  }
+                  blob(colors[0], .25f, .25f, w * .75f, 0f)
+                  blob(colors[1], .8f, .5f, w * .7f, 2f)
+                  blob(colors[2], .35f, .85f, w * .75f, 4f)
               }
           }
 
           @Composable
           fun MatrixRain() {
-              val t by rememberInfiniteTransition(label = "m").animateFloat(
-                  0f, 1f, infiniteRepeatable(tween(2500, easing = LinearEasing)), label = "mt"
-              )
-              val paint = remember { android.graphics.Paint().apply { color = 0xFF00FF66.toInt(); textSize = 38f } }
+              val t = rememberInfiniteTransition(label = "m").animateFloat(
+                  0f, 1f, infiniteRepeatable(tween(2500, easing = LinearEasing)), label = "mt")
+              val paint = remember { android.graphics.Paint().apply { color = 0xFF00FF66.toInt(); textSize = 36f } }
               val chars = "01アイウエオカキクケコサシスセソ"
               Canvas(Modifier.fillMaxSize().alpha(.85f)) {
-                  val cols = (size.width / 34f).toInt()
+                  val tv = t.value
+                  val cols = (size.width / 40f).toInt()
                   drawRect(Color.Black.copy(.55f))
                   drawIntoCanvas { c ->
                       for (col in 0 until cols) {
                           val speed = 1f + (col * 7 % 5) * .35f
-                          val head = ((t * speed + col * .137f) % 1f) * (size.height + 600f) - 300f
-                          for (k in 0 until 14) {
-                              paint.alpha = (255 * (1f - k / 14f)).toInt()
-                              val ch = chars[(col * 31 + k * 17 + (t * 12).toInt()) % chars.length]
-                              c.nativeCanvas.drawText(ch.toString(), col * 34f, head - k * 40f, paint)
+                          val head = ((tv * speed + col * .137f) % 1f) * (size.height + 500f) - 250f
+                          for (k in 0 until 10) {
+                              paint.alpha = (255 * (1f - k / 10f)).toInt()
+                              val ch = chars[(col * 31 + k * 17 + (tv * 12).toInt()) % chars.length]
+                              c.nativeCanvas.drawText(ch.toString(), col * 40f, head - k * 40f, paint)
                           }
                       }
                   }
@@ -382,8 +546,8 @@ jobs:
         with: { distribution: temurin, java-version: 17 }
       - uses: gradle/actions/setup-gradle@v4
         with: { gradle-version: "8.9" }
-      - run: gradle assembleDebug --no-daemon
+      - run: gradle assembleRelease --no-daemon
       - uses: actions/upload-artifact@v4
         with:
           name: Voidless-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: app/build/outputs/apk/release/app-release.apk
